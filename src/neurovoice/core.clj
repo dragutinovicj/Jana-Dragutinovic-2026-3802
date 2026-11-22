@@ -283,6 +283,37 @@
 
       (* 100.0 (/ mean-difference mean-period)))))
 
+(defn shimmer-local [amplitudes]
+  (when (and (>= (count amplitudes) 3)
+             (every? pos? amplitudes))
+    (let [differences
+          (map (fn [[first-amplitude second-amplitude]]
+                 (Math/abs
+                   (- second-amplitude first-amplitude)))
+           (partition 2 1 amplitudes))
+
+          mean-difference (average differences)
+          mean-amplitude (average amplitudes)]
+
+      (* 100.0 (/ mean-difference mean-amplitude)))))
+
+(defn cycle-amplitudes [signal peaks]
+  (->> (partition 2 1 peaks)
+       (map (fn [[start end]]
+              (peak-to-peak (subvec (vec signal) start end))))
+       vec))
+
+(defn cycle-shimmer [signal peaks sample-rate frequency]
+  (when (and frequency (pos? frequency))
+    (let [periods (cycle-periods peaks sample-rate)
+          valid-periods (valid-cycle-periods periods frequency)]
+
+      (when (and (>= (count periods) 3)
+                 (= (count periods) (count valid-periods)))
+
+        (shimmer-local
+          (cycle-amplitudes signal peaks))))))
+
 (defn cycle-jitter [peaks sample-rate frequency]
   (when (and frequency (pos? frequency))
     (let [periods (cycle-periods peaks sample-rate)
@@ -293,6 +324,25 @@
 
         (jitter-local periods)))))
 
+(defn hnr-from-correlation [correlation]
+  (when (and (number? correlation)
+             (> correlation 0.0)
+             (< correlation 1.0))
+
+    (* 10.0
+       (/ (Math/log (/ correlation
+                       (- 1.0 correlation)))
+          (Math/log 10.0)))))
+
+(defn average-hnr [f0-analysis]
+  (let [hnr-values
+        (->> f0-analysis
+             (map :correlation)
+             (map hnr-from-correlation)
+             (remove nil?))]
+
+    (when (seq hnr-values)
+      (average hnr-values))))
 
 ;; Pokretanje programa
 (defn -main [& args]
@@ -357,6 +407,9 @@
           (println "Average correlation:"
                    (average (map :correlation f0-analysis))))
 
+        (when-let [hnr (average-hnr f0-analysis)]
+          (println "Estimated average HNR (dB):" hnr))
+
         (when (seq f0-differences)
           (println "Mean absolute F0 chabge (Hz):"
                    (average f0-differences)))
@@ -381,7 +434,9 @@
 
                 valid-periods (valid-cycle-periods periods frequency)
 
-                jitter (cycle-jitter peaks sample-rate frequency)]
+                jitter (cycle-jitter peaks sample-rate frequency)
+
+                shimmer (cycle-shimmer segment peaks sample-rate frequency)]
 
             (println "Number of detected cycle peaks:"
                      (count peaks))
@@ -404,6 +459,11 @@
             (println "Jitter local (%):"
                      (if (some? jitter)
                        jitter
+                       "Not available"))
+
+            (println "Shimmer local (%):"
+                     (if (some? shimmer)
+                       shimmer
                        "Not available")))))
 
 

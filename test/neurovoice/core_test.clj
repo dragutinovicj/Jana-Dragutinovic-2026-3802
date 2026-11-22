@@ -454,3 +454,72 @@
 (fact "Jitter rejects inconsistent cycle periods"
       (nv/cycle-jitter [10 50 90 110 150] 8000 200)
       => nil)
+
+(fact "Shimmer of varying cycle amplitudes"
+      (nv/shimmer-local [0.50 0.52 0.49])
+      => (roughly 4.9669 0.001))
+
+(fact "Shimmer of constant cycle amplitudes"
+      (nv/shimmer-local [0.5 0.5 0.5])
+      => (roughly 0.0 0.001))
+
+(fact "Shimmer with insufficient amplitudes"
+      (nv/shimmer-local [0.5])
+      => nil)
+
+(fact "Shimmer of an empty sequence"
+      (nv/shimmer-local [])
+      => nil)
+
+(fact "Shimmer with invalid amplitudes"
+      (nv/shimmer-local [0.5 0.0 0.4])
+      => nil)
+
+(fact "Calculating cycle amplitudes"
+      (nv/cycle-amplitudes
+        [0.0 1.0 0.0 -1.0
+         0.0 2.0 0.0 -2.0
+         0.0 1.5 0.0 -1.5]
+        [0 4 8 12])
+      => [2.0 4.0 3.0])
+
+(fact "Shimmer from cycle peaks"
+      (nv/cycle-shimmer
+        [0.0 1.0 0.0 -1.0
+         0.0 2.0 0.0 -2.0
+         0.0 1.5 0.0 -1.5
+         0.0]
+        [0 4 8 12]
+        800
+        200)
+      => (roughly 50.0 0.001))
+
+(fact "HNR from strong correlation"
+      (nv/hnr-from-correlation 0.9)
+      => (roughly 9.5424 0.001))
+
+(fact "HNR from very strong correlation"
+      (nv/hnr-from-correlation 0.99)
+      => (roughly 19.9564 0.001))
+
+(fact "HNR from equal periodic and noise components"
+      (nv/hnr-from-correlation 0.5)
+      => (roughly 0.0 0.001))
+
+(fact "HNR with invalid correlation"
+      (nv/hnr-from-correlation 1.0)
+      => nil)
+
+(fact "HNR with zero correlation"
+      (nv/hnr-from-correlation 0.0)
+      => nil)
+
+(fact "Average HNR of analyzed segments"
+      (nv/average-hnr
+        [{:correlation 0.9}
+         {:correlation 0.99}])
+      => (roughly 14.7494 0.001))
+
+(fact "Average HNR of empty analysis"
+      (nv/average-hnr [])
+      => nil)
