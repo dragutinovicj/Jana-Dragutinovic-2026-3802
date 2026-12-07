@@ -269,6 +269,37 @@
            vec))
     []))
 
+(defn longest-valid-cycle-run [periods frequency]
+  (when (and frequency (pos? frequency))
+    (let [expected-period (/ 1.0 frequency)
+          min-period (* 0.8 expected-period)
+          max-period (* 1.2 expected-period)
+
+          indexed-periods
+          (map-indexed
+            (fn [index period]
+              {:index  index
+               :period period
+               :valid (and (number? period)
+                           (<= min-period period max-period))})
+            periods)
+
+          runs
+          (->> indexed-periods
+               (partition-by :valid)
+               (filter (fn [run]
+                         (:valid (first run))))
+               (map (fn [run]
+                      {:start-index (:index (first run))
+                       :periods (mapv :period run)}))
+               (filter (fn [run]
+                         (>= (count (:periods run)) 5))))]
+
+      (first
+        (sort-by (fn [run]
+                   (- (count (:periods run))))
+                 runs)))))
+
 (defn jitter-local [periods]
   (when (and (>= (count periods) 3)
              (every? pos? periods))
@@ -324,6 +355,69 @@
 
         (jitter-local periods)))))
 
+(defn cycle-features [signal peaks sample-rate frequency]
+  (when (and frequency
+             (pos? frequency)
+             (pos? sample-rate))
+    (let [periods (cycle-periods peaks sample-rate)
+          run (longest-valid-cycle-run periods frequency)]
+
+      (when run
+        (let [start (:start-index run)
+              run-periods (:periods run)
+              end (+ start (count run-periods) 1)
+
+              run-peaks (subvec (vec peaks) start end)
+
+              amplitudes (cycle-amplitudes signal run-peaks)]
+
+          {:jitter (jitter-local run-periods)
+           :shimmer (shimmer-local amplitudes)
+           :cycle-count (count run-periods)})))))
+
+
+(defn analyze-cycle-segments [samples sample-rate segment-size]
+  (let [segments (vec (split-signal samples segment-size))]
+
+    (->> segments
+         (map-indexed
+           (fn [index segment]
+             (when-let [f0-result (analyze-f0 segment sample-rate)]
+
+               (let [frequency (:frequency f0-result)
+                     peaks (cycle-peaks segment sample-rate)
+                     features (cycle-features
+                                segment peaks sample-rate frequency)]
+
+                 (when features
+                   (assoc features
+                     :segment-index index
+                     :frequency frequency))))))
+
+         (remove nil?)
+         vec)))
+
+(defn average-cycle-features [cycle-analysis]
+  (when (seq cycle-analysis)
+    {:mean-jitter
+     (average (map :jitter cycle-analysis))
+
+     :mean-shimmer
+     (average (map :shimmer cycle-analysis))
+
+     :analyzed-segments
+     (count cycle-analysis)
+
+     :total-cycles
+     (reduce + (map :cycle-count cycle-analysis))}))
+
+(defn cycle-analysis-coverage [total-segments cycle-analysis]
+  (if (pos? total-segments)
+    (* 100.0
+       (/ (count cycle-analysis)
+          total-segments))
+    0.0))
+
 (defn hnr-from-correlation [correlation]
   (when (and (number? correlation)
              (> correlation 0.0)
@@ -365,7 +459,12 @@
 
             f0-variation (f0-variability f0-analysis)
 
-            f0-differences (f0-changes f0-analysis)]
+            f0-differences (f0-changes f0-analysis)
+
+            cycle-analysis (analyze-cycle-segments
+                             samples sample-rate segment-size)
+
+            cycle-summary (average-cycle-features cycle-analysis)]
 
 
 
@@ -436,7 +535,9 @@
 
                 jitter (cycle-jitter peaks sample-rate frequency)
 
-                shimmer (cycle-shimmer segment peaks sample-rate frequency)]
+                shimmer (cycle-shimmer segment peaks sample-rate frequency)
+
+                features (cycle-features segment peaks sample-rate frequency)]
 
             (println "Number of detected cycle peaks:"
                      (count peaks))
@@ -464,7 +565,31 @@
             (println "Shimmer local (%):"
                      (if (some? shimmer)
                        shimmer
-                       "Not available")))))
+                       "Not available"))
+
+            (println "Jitter from valid cycle run (%):"
+                     (if-let [value (:jitter features)]
+                       value
+                       "Not available"))
+
+            (println "Shimmer from valid cycle run (%):"
+                     (if-let [value (:shimmer features)]
+                       value
+                       "Not available"))
+
+            (println "Count used:"
+                     (or (:cycle-count features) 0))
+
+            (println "Number of analyzed cycle segments:"
+                     (count cycle-analysis))
+
+            (when cycle-summary
+              (println "Average jitter (%):"
+                       (:mean-jitter cycle-summary))
+              (println "Average shimmer (%):"
+                       (:mean-shimmer cycle-summary))
+              (println "Total analyzed cycles:"
+                       (:total-cycles cycle-summary))))))
 
 
       (println "File not found:" path))))

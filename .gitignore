@@ -13,4 +13,6 @@ pom.xml.asc
 .hg/
 .idea/
 resources/audio/
+resources/dataset/
+resources/output/
 

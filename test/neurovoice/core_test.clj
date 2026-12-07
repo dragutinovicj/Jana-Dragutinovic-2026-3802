@@ -523,3 +523,63 @@
 (fact "Average HNR of empty analysis"
       (nv/average-hnr [])
       => nil)
+
+(fact "Finding the longest consecutive valid period run"
+      (nv/longest-valid-cycle-run
+        [0.005 0.0051 0.0025
+         0.005 0.0049 0.0051 0.005 0.0052]
+        200)
+      =>
+      {:start-index 3
+       :periods [0.005 0.0049 0.0051 0.005 0.0052]})
+
+
+(fact "No valid cycle run with enough periods"
+      (nv/longest-valid-cycle-run
+        [0.005 0.0025 0.005 0.0025 0.005]
+        200)
+      => nil)
+
+(fact "Invalid frequency has no cycle run"
+      (nv/longest-valid-cycle-run
+        [0.005 0.005 0.005 0.005 0.005]
+        0)
+      => nil)
+
+(fact "Average cycle features"
+      (nv/average-cycle-features
+        [{:jitter 2.0
+          :shimmer 4.0
+          :cycle-count 20}
+
+         {:jitter 4.0
+          :shimmer 6.0
+          :cycle-count 18}])
+
+      => {:mean-jitter 3.0
+          :mean-shimmer 5.0
+          :analyzed-segments 2
+          :total-cycles 38})
+
+
+(fact "Average cycle features of an empty analysis"
+      (nv/average-cycle-features [])
+      => nil)
+
+(fact "Cycle analysis coverage"
+      (nv/cycle-analysis-coverage
+        10
+        [{:jitter 1.0}
+         {:jitter 2.0}
+         {:jitter 3.0}])
+      => (roughly 30.0 0.001))
+
+
+(fact "Cycle analysis coverage of empty signal"
+      (nv/cycle-analysis-coverage 0 [])
+      => 0.0)
+
+
+(fact "Cycle analysis coverage without valid segments"
+      (nv/cycle-analysis-coverage 10 [])
+      => 0.0)
