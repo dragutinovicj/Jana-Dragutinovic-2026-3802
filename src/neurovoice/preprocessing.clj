@@ -129,9 +129,11 @@
 (defn transform-dataset [preprocessor rows]
   (mapv #(transform-row preprocessor %) rows))
 
-(defn -main [& _]
-  (let [input-dir "resources/output/vowels"
-        output-dir "resources/output/preprocessed"
+(defn -main [& args]
+  (let [input-dir (or (first args)
+                      "resources/output/vowels16k")
+        output-dir (or (second args)
+                       "resources/output/preprocessed16k")
 
         train (read-csv
                 (str input-dir "/train.csv"))
