@@ -1,6 +1,7 @@
 (ns neurovoice.training
   (:require [clojure.edn :as edn]
             [neurovoice.model :as model]
+            [neurovoice.checkpoint :as checkpoint]
             [uncomplicate.diamond.tensor :as t]
             [uncomplicate.diamond.dnn :as dnn]
             [uncomplicate.neanderthal.core :as n]
@@ -125,20 +126,126 @@
     (n/transfer! predictions prediction-array)
     (vec prediction-array)))
 
+(defn calculate-subject-predictions [dataset predictions]
+  (when (not= (count dataset) (count predictions))
+    (throw
+      (IllegalArgumentException.
+        "Dataset and predictions must have the sime size")))
 
-(defn -main [& _]
+  (let [recordings
+        (mapv
+          (fn [recording prediction]
+            (assoc recording :prediction prediction))
+          dataset
+          predictions)
+
+        grouped (group-by :subject-id recordings)]
+
+    (mapv
+      (fn [[subject-id subject-recordings]]
+        (let [targets (distinct (map :target subject-recordings))
+
+             _ (when (not= 1 (count targets))
+                (throw
+                  (IllegalArgumentException.
+                    (str "Inconsistent labels for subject:"
+                         subject-id))))
+
+              average-prediction
+              (/ (reduce + (map :prediction subject-recordings))
+                 (count subject-recordings))]
+
+          {:subject-id subject-id
+           :prediction average-prediction
+           :target     (first targets)
+           :recordings (count subject-recordings)}))
+
+      (sort-by key grouped))))
+
+(defn save-training-history-csv [path history]
+  (let [header "epoch,training_bce,validation_bce\n"
+
+        rows (map
+               (fn [{:keys [epoch training-bce validation-bce]}]
+                 (str epoch ","
+                      training-bce ","
+                      validation-bce "\n"))
+               history)]
+
+    (spit path
+          (str header (apply str rows)))))
+
+(defn save-experiment-results
+  [path architecture seed
+   recording-metrics recording-matrix
+   subject-metrics subject-matrix
+   validation-bce subject-results]
+
+  (let [results
+        {:architecture architecture
+         :seed seed
+
+         :validation-bce validation-bce
+
+         :recording-level
+         {:metrics recording-metrics
+          :confusion-matrix recording-matrix}
+
+         :subject-level
+         {:metrics subject-metrics
+          :confusion-matrix subject-matrix
+          :predictions subject-results}}]
+
+    (spit path (pr-str results))
+
+    (println "Experiment results saved to:" path)))
+
+(defn shuffle-with-seed [dataset seed]
+  (let [items (java.util.ArrayList. dataset)
+        rng (java.util.Random. (long seed))]
+
+    (java.util.Collections/shuffle items rng)
+
+    (vec items)))
+
+(defn -main [& args]
   (println "===== NeuroVoice training =====")
 
-  (let [train (vec (shuffle (load-dataset train-path)))
+  (let [architecture-name
+        (keyword (or (first args) "baseline"))
+
+        seed
+        (Long/parseLong (or (second args) "42"))
+
+        train (shuffle-with-seed
+                (load-dataset train-path)
+                seed)
         validation (vec (load-dataset validation-path))
 
         max-epochs 200
         patience 10
         min-delta 0.0001
 
-        validation-targets (mapv :target validation)]
+        train-targets (mapv :target train)
+        validation-targets (mapv :target validation)
 
+        history (atom [])
 
+        history-id (System/currentTimeMillis)
+        history-path (str "resources/output/training-history-"
+                          (name architecture-name)
+                          "-"
+                          history-id
+                          ".edn")
+
+        csv-path (str "resources/output/training-history-"
+                      (name architecture-name)
+                      "-"
+                      history-id
+                      ".csv")]
+
+    (println "Architecture:" architecture-name)
+    (println "Random seed:" seed)
     (println "Training recordings: " (count train))
     (println "Validation recordings:" (count validation))
     (println "Batch size: " model/batch-size)
@@ -147,13 +254,17 @@
     (with-release [inputs (create-input-tensor train)
                    targets (create-target-tensor train)
 
+                   train-predictions (t/tensor [(count train) 1]
+                                               :float
+                                               :nc)
+
                    validation-inputs (create-input-tensor validation)
                    validation-predictions (t/tensor [(count validation) 1]
                                                     :float
                                                     :nc)
 
-                   network (model/create-network)
-                   best-network (model/create-network)
+                   network (model/create-network architecture-name seed)
+                   best-network (model/create-network architecture-name)
 
                    cost (dnn/cost network :crossentropy)]
 
@@ -176,7 +287,17 @@
                     1
                     [0.001 0.0 0.9 0.999 1.0e-6])
 
-                  (let [predictions (predict
+                  (let [training-predictions (predict
+                                               network
+                                               inputs
+                                               train-predictions
+                                               (count train))
+
+                        training-loss (calculate-bce
+                                        training-predictions
+                                        train-targets)
+
+                        predictions (predict
                                       network
                                       validation-inputs
                                       validation-predictions
@@ -203,8 +324,14 @@
                         ]
 
                     (println "Epoch: " epoch
-                             "Validation loss: " validation-loss
+                             "Training BCE:" training-loss
+                             "Validation BCE: " validation-loss
                             )
+
+                    (swap! history conj
+                           {:epoch epoch
+                            :training-bce training-loss
+                            :validation-bce validation-loss})
 
                     (when improved?
                       (n/transfer! network best-network)
@@ -226,7 +353,23 @@
 
                     (println "Maximum epochs reached.")))
 
+                  (spit history-path (pr-str @history))
+
+                  (save-training-history-csv csv-path @history)
+
+                  (println "EDN history saved to:" history-path)
+                  (println "CSV history saved to:" csv-path)
+
+
                   (n/transfer! best-network network)
+
+                  (checkpoint/save-network!
+                    network
+                    (str "resources/output/models/"
+                         (name architecture-name)
+                         "-seed"
+                         seed
+                         ".bin"))
 
                   (println "==== NeuroVoice validation ====")
 
@@ -243,7 +386,39 @@
 
                         validation-loss (calculate-mse predictions validation-targets)
 
-                        validation-bce (calculate-bce predictions validation-targets)]
+                        validation-bce (calculate-bce predictions validation-targets)
+
+                        subject-results
+                        (calculate-subject-predictions validation predictions)
+
+                        subject-predictions
+                        (mapv :prediction subject-results)
+
+                        subject-targets
+                        (mapv :target subject-results)
+
+                        subject-matrix
+                        (confusion-matrix subject-predictions subject-targets)
+
+                        subject-metrics
+                        (calculate-metrics subject-matrix)]
+
+                    (save-experiment-results
+
+                      (str "resources/output/experiment-results-"
+                           (name architecture-name)
+                           "-"
+                           history-id
+                           ".edn")
+
+                      architecture-name
+                      seed
+                      metrics
+                      matrix
+                      subject-metrics
+                      subject-matrix
+                      validation-bce
+                      subject-results)
 
 
                     (println "Validation MSE:" validation-loss)
@@ -256,6 +431,30 @@
                     (println "Recall:" (:recall metrics))
                     (println "Specificity:" (:specificity metrics))
 
-                  (println "F1-score:"  (:f1 metrics))))))
+                  (println "F1-score:"  (:f1 metrics))
+
+
+
+                    (println)
+                    (println "===== Subject-level validation =====")
+
+                    (println "Subjects:" (count subject-results))
+                    (println "Confusion matrix:" subject-matrix)
+
+                    (doseq [{:keys [subject-id prediction target recordings]}
+                            subject-results]
+
+                      (println
+                        "Subject:" subject-id
+                        "| Recordings:" recordings
+                        "| Actual:" target
+                        "| Mean prediction:" prediction
+                        "| Predicted:" (if (>= prediction 0.5) 1.0 0.0)))
+
+                    (println "Accuracy:" (:accuracy subject-metrics))
+                    (println "Precision:" (:precision subject-metrics))
+                    (println "Recall:" (:recall subject-metrics))
+                    (println "Specificity:" (:specificity subject-metrics))
+                    (println "F1-score:" (:f1 subject-metrics))))))
 
 

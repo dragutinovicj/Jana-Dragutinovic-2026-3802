@@ -58,7 +58,7 @@
 
         f0-summary (nv/f0-variability f0-analysis)
 
-        cycle-analysis (nv/analyze-cycle-segments samples sample-rate segment-size)
+        cycle-analysis (nv/analyze-cycle-segments samples sample-rate segment-size f0-analysis)
 
         cycle-summary (nv/average-cycle-features cycle-analysis)]
     {:sample-rate sample-rate

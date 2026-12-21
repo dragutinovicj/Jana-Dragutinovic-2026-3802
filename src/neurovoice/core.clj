@@ -31,27 +31,39 @@
       (with-open [audio (AudioSystem/getAudioInputStream
                           pcm-format input)]
 
-        (let [data (.readAllBytes audio)
+        (let [^bytes data (.readAllBytes audio)
 
-              samples (mapv
-                        (fn [i]
-                          (/ (reduce +
-                                     (map
-                                       (fn [c]
-                                         (read-sample
-                                           data
-                                           (+ i (* 2 c))))
-                                       (range channels)))
-                             channels))
+              frame-size (* 2 channels)
 
-                        (range 0
-                               (alength data)
-                               (* 2 channels)))]
+              sample-count (quot (alength data) frame-size)
 
-          {:samples samples
+              ^doubles samples (double-array sample-count)]
+
+          (dotimes [i sample-count]
+
+            (let [position (* i frame-size)
+
+                  total
+                  (loop [channel 0
+                         sum 0.0]
+
+                    (if (< channel channels)
+
+                      (recur
+                        (inc channel)
+                        (+ sum
+                           (read-sample
+                             data
+                             (+ position (* 2 channel)))))
+                      sum))]
+
+              (aset-double samples i
+                           (/ total channels))))
+
+          {:samples (vec samples)
            :sample-rate sample-rate})))))
 
-;; Prosecna vrednost signala
+
 (defn average [signal]
   (/ (reduce + signal) (count signal)))
 
@@ -109,17 +121,43 @@
     (throw (IllegalArgumentException.
              "Lag must be a non-negative integer")))
 
-  (let [first-part (take (- (count signal) lag) signal)
-        second-part (drop lag signal)
+  (let [samples (if (vector? signal)
+                  signal
+                  (vec signal))
 
-        energy-first (energy first-part)
-        energy-second (energy second-part)
+        n (count samples)
 
-        denominator (Math/sqrt (* energy-first energy-second))]
+        limit (- n lag)]
 
-    (if (zero? denominator)
+    (if (<= limit 0)
       0.0
-      (/ (autocorrelation signal lag) denominator))))
+
+      (loop [i 0
+             correlation 0.0
+             energy-first 0.0
+             energy-second 0.0]
+
+        (if (= i limit)
+
+          (let [denominator
+                (Math/sqrt
+                  (* energy-first energy-second))]
+
+            (if (zero? denominator)
+              0.0
+              (/ correlation denominator)))
+
+          (let [x (double (nth samples i))
+                y (double (nth samples (+ i lag)))]
+
+            (recur
+              (inc i)
+
+              (+ correlation (* x y))
+
+              (+ energy-first (* x x))
+
+              (+ energy-second (* y y)))))))))
 
 (defn fundamental-frequency [signal sample-rate]
   (when (not (pos? sample-rate))
@@ -138,8 +176,9 @@
                  (> (rms centered) 0.01))
 
         (let [lags (range min-lag (inc max-lag))
-              correlation (fn [lag]
-                              (normalized-autocorrelation centered lag))
+              correlation (memoize
+                            (fn [lag]
+                              (normalized-autocorrelation centered lag)))
 
               peaks (filter
                       (fn [lag]
@@ -223,8 +262,14 @@
        (/ (count f0-analysis) total-segments))
     0.0))
 
-(defn cycle-peaks [signal sample-rate]
-  (let [frequency (fundamental-frequency signal sample-rate)]
+(defn cycle-peaks
+  ([signal sample-rate]
+   (cycle-peaks
+     signal
+     sample-rate
+     (fundamental-frequency signal sample-rate)))
+
+  ([signal sample-rate frequency]
     (if frequency
       (let [expected-period (/ sample-rate frequency)
             min-distance (* 0.7 expected-period)
@@ -376,26 +421,35 @@
            :cycle-count (count run-periods)})))))
 
 
-(defn analyze-cycle-segments [samples sample-rate segment-size]
-  (let [segments (vec (split-signal samples segment-size))]
+(defn analyze-cycle-segments
+  ([samples sample-rate segment-size]
+   (analyze-cycle-segments
+     samples
+     sample-rate
+     segment-size
+     (analyze-f0-segments samples sample-rate segment-size)))
 
-    (->> segments
-         (map-indexed
-           (fn [index segment]
-             (when-let [f0-result (analyze-f0 segment sample-rate)]
+  ([samples sample-rate segment-size f0-analysis]
 
-               (let [frequency (:frequency f0-result)
-                     peaks (cycle-peaks segment sample-rate)
+  (let [segments (split-signal samples segment-size)]
+
+    (->> f0-analysis
+
+         (keep
+           (fn [{:keys [segment-index frequency]}]
+
+               (let [segment (nth segments segment-index)
+
+                     peaks (cycle-peaks segment sample-rate frequency)
+
                      features (cycle-features
                                 segment peaks sample-rate frequency)]
 
                  (when features
                    (assoc features
-                     :segment-index index
-                     :frequency frequency))))))
-
-         (remove nil?)
-         vec)))
+                     :segment-index segment-index
+                     :frequency frequency)))))
+         vec))))
 
 (defn average-cycle-features [cycle-analysis]
   (when (seq cycle-analysis)
