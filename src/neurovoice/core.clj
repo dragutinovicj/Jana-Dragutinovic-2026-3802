@@ -1,8 +1,10 @@
 (ns neurovoice.core
-  (:require [clojure.java.io :as io])
+  (:require [clojure.java.io :as io]
+            [neurovoice.neanderthal-f0 :as nf0])
   (:import [javax.sound.sampled AudioSystem
                                 AudioFormat
-                                AudioFormat$Encoding])
+                                AudioFormat$Encoding]
+           [java.nio ByteBuffer ByteOrder])
   (:gen-class))
 
 (defn read-sample [data position]
@@ -11,7 +13,7 @@
     (/ (+ low (bit-shift-left high 8))
        32768.0)))
 
-(defn read-audio [file-path]
+(defn read-audio-original [file-path]
   (with-open [input (AudioSystem/getAudioInputStream
                       (io/file file-path))]
 
@@ -62,6 +64,76 @@
 
           {:samples (vec samples)
            :sample-rate sample-rate})))))
+
+
+(defn read-audio [file-path]
+  (with-open [input
+              (AudioSystem/getAudioInputStream
+                (io/file file-path))]
+
+    (let [format (.getFormat input)
+          channels (.getChannels format)
+          sample-rate (.getSampleRate format)
+
+          pcm-format
+          (AudioFormat.
+            AudioFormat$Encoding/PCM_SIGNED
+            sample-rate
+            16
+            channels
+            (* 2 channels)
+            sample-rate
+            false)]
+
+      (with-open [audio
+                  (AudioSystem/getAudioInputStream
+                    pcm-format input)]
+
+        (let [^bytes data (.readAllBytes audio)
+
+              frame-size (* 2 channels)
+              sample-count (quot (alength data) frame-size)
+
+              ^ByteBuffer buffer
+              (doto (ByteBuffer/wrap data)
+                (.order ByteOrder/LITTLE_ENDIAN))
+
+              ^doubles samples (double-array sample-count)]
+
+          (if (= channels 1)
+
+            (dotimes [i sample-count]
+              (aset-double
+                samples
+                i
+                (/ (double
+                     (.getShort buffer (int (* i 2))))
+                   32768.0)))
+
+            (dotimes [i sample-count]
+              (let [position (* i frame-size)
+
+                    total
+                    (loop [channel 0
+                           sum 0.0]
+                      (if (< channel channels)
+                        (recur
+                          (inc channel)
+                          (+ sum
+                             (/ (double
+                                  (.getShort
+                                    buffer
+                                    (int (+ position
+                                            (* 2 channel)))))
+                                32768.0)))
+                        sum))]
+
+                (aset-double samples i
+                             (/ total channels)))))
+
+          {:samples (vec samples)
+           :sample-rate sample-rate})))))
+
 
 
 (defn average [signal]
@@ -159,7 +231,7 @@
 
               (+ energy-second (* y y)))))))))
 
-(defn fundamental-frequency [signal sample-rate]
+(defn fundamental-frequency-clojure [signal sample-rate]
   (when (not (pos? sample-rate))
     (throw (IllegalArgumentException.
              "Sample rate must be positive")))
@@ -190,6 +262,58 @@
 
          (when best-lag
            (/ (double sample-rate) best-lag)))))))
+
+
+(defn fundamental-frequency-neanderthal [signal sample-rate]
+  (when-not (pos? sample-rate)
+    (throw (IllegalArgumentException.
+             "Sample rate must be positive")))
+
+  (when (seq signal)
+    (let [mean-value (average signal)
+          centered (mapv #(- % mean-value) signal)
+
+          min-lag (max 1
+                       (int (Math/ceil (/ sample-rate 400.0))))
+          max-lag (min (dec (count signal))
+                       (int (Math/floor (/ sample-rate 80.0))))]
+
+      (when (and (<= min-lag max-lag)
+                 (> (rms centered) 0.01))
+
+        (let [first-lag (dec min-lag)
+              last-lag (min (dec (count centered))
+                            (inc max-lag))
+
+              correlations
+              (nf0/lag-correlations-direct
+                centered first-lag last-lag)
+
+              correlation
+              (fn [lag]
+                (if (<= first-lag lag last-lag)
+                  (nth correlations (- lag first-lag))
+                  0.0))
+
+              best-lag
+              (first
+                (filter
+                  (fn [lag]
+                    (and (> (correlation lag) 0.9)
+                         (> (correlation lag)
+                            (correlation (dec lag)))
+                         (>= (correlation lag)
+                             (correlation (inc lag)))))
+                  (range min-lag (inc max-lag))))]
+
+          (when best-lag
+            (/ (double sample-rate) best-lag)))))))
+
+
+(defn fundamental-frequency [signal sample-rate]
+  (fundamental-frequency-neanderthal signal sample-rate))
+
+
 
 (defn analyze-f0 [signal sample-rate]
   (let [frequency (fundamental-frequency signal sample-rate)]
@@ -495,8 +619,10 @@
 ;; Pokretanje programa
 (defn -main [& args]
 
-  (doseq [path ["resources/audio/healthy.wav"
-                "resources/audio/parkinsons.wav"]]
+  (doseq [path (if (seq args)
+                 args
+                 ["resources/audio/healthy.wav"
+                  "resources/audio/parkinsons.wav"])]
 
     (if (.exists (io/file path))
 
@@ -507,21 +633,19 @@
             segments (analyze-segments samples segment-size)
             normalized-samples (normalize-signal samples)
 
-            f0-values (f0-estimates samples sample-rate segment-size)
-
             f0-analysis (analyze-f0-segments samples sample-rate segment-size)
+
+            f0-values (mapv :frequency f0-analysis)
 
             f0-variation (f0-variability f0-analysis)
 
             f0-differences (f0-changes f0-analysis)
 
             cycle-analysis (analyze-cycle-segments
-                             samples sample-rate segment-size)
+                             samples sample-rate segment-size f0-analysis)
 
             cycle-summary (average-cycle-features cycle-analysis)]
-
-
-
+        
 
         (println "\nFile:" path)
         (println "Sample rate:" sample-rate "Hz")
@@ -582,7 +706,7 @@
 
                 frequency (:frequency first-result)
 
-                peaks (cycle-peaks segment sample-rate)
+                peaks (cycle-peaks segment sample-rate frequency)
                 periods (cycle-periods peaks sample-rate)
 
                 valid-periods (valid-cycle-periods periods frequency)
